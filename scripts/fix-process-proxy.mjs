@@ -11,7 +11,7 @@
  * Usage: node scripts/fix-process-proxy.mjs <dist-dir> <upstream-dir> <x64|arm64>
  */
 import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, readFileSync, readdirSync, statSync, writeFileSync, rmSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, readFileSync, readdirSync, statSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -62,7 +62,16 @@ for (const bin of binaries) {
   }
   console.log(`process-proxy at ${bin} is ${machine === null ? 'not ELF' : '0x' + machine.toString(16)} (want 0x${expected.toString(16)}) — rebuilding from source`)
 
-  const source = path.join(upstreamDir, 'app', 'node_modules', 'process-proxy', 'native', 'main.c')
+  const candidates = [
+    path.join(upstreamDir, 'node_modules', 'process-proxy', 'native', 'main.c'),
+    path.join(upstreamDir, 'app', 'node_modules', 'process-proxy', 'native', 'main.c'),
+  ]
+  const source = candidates.find(p => existsSync(p))
+  if (!source) {
+    console.error(`FAIL: process-proxy/native/main.c not found in upstream (looked in: ${candidates.join(', ')})`)
+    process.exit(1)
+  }
+  console.log(`compiling ${source}`)
   const tmpOut = path.join(tmpdir(), `process-proxy-${process.pid}`)
   try {
     execFileSync('cc', ['-O2', '-o', tmpOut, source], { stdio: 'inherit' })

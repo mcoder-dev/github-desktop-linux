@@ -24,6 +24,11 @@ chmod 755 "$WORK" "$APPDIR"
 
 echo "== staging AppDir =="
 cp -a "$SRC"/. "$APPDIR"/
+# `cp -a src/. dst/` also copies the source dir's own mode onto dst, so fix the
+# permissions after copying. appimagetool rejects an AppDir not readable by
+# other users (AppImages are run by users other than the one who packaged them).
+chmod 755 "$WORK" "$APPDIR"
+chmod -R a+rX "$APPDIR"
 chmod +x "$APPDIR/desktop"
 # AppImages are mounted nosuid, so Electron's setuid chrome-sandbox helper can
 # never work from one. Chromium's namespace sandbox needs unprivileged user
