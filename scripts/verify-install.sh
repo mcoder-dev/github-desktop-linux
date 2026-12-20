@@ -48,6 +48,9 @@ elif [ "$KIND" = "appimage" ]; then
   apt-get update -qq
   apt-get install -y -qq xvfb xauth >/dev/null
   APP_BIN="$(ls /pkg/*.AppImage | head -1)"
+  # /pkg is mounted read-only, so copy to /tmp before making it executable.
+  cp "$APP_BIN" /tmp/github-desktop.AppImage
+  APP_BIN=/tmp/github-desktop.AppImage
   chmod +x "$APP_BIN"
   # No FUSE inside containers: use the runtime's built-in extract mode.
   LAUNCH_ENV=("APPIMAGE_EXTRACT_AND_RUN=1")
