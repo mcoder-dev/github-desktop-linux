@@ -46,7 +46,10 @@ elif [ "$KIND" = "appimage" ]; then
   echo "== AppImages in /pkg =="
   ls -lh /pkg/*.AppImage
   apt-get update -qq
-  apt-get install -y -qq xvfb xauth >/dev/null
+  # The .deb/.rpm pull these in via Depends; an AppImage relies on the desktop
+  # having them (GTK/glib/NSS/GBM/secret), so install them explicitly here.
+  apt-get install -y -qq xvfb xauth libgtk-3-0 libnss3 libnotify4 libsecret-1-0 \
+    libatspi2.0-0 libdrm2 libgbm1 libxcb-dri3-0 libasound2t64 >/dev/null
   APP_BIN="$(ls /pkg/*.AppImage | head -1)"
   # /pkg is mounted read-only, so copy to /tmp before making it executable.
   cp "$APP_BIN" /tmp/github-desktop.AppImage

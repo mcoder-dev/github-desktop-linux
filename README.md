@@ -53,7 +53,7 @@ Prefer manual downloads? Grab the files from the [**Releases page**](../../relea
 - **Sign in:** the packages register the OAuth callback schemes (`x-github-client://`, `x-github-desktop-auth://`), so "Sign in with your browser" works. The app stores credentials in your system keyring via `libsecret` (GNOME Keyring / KWallet) — install `gnome-keyring` or `kwallet` if absent. A browser-based flow or Personal Access Token also works as fallback.
 - **Git:** Desktop bundles its own Git (dugite), so a system Git is optional.
 - **Tray / notifications:** install `libnotify` (usually already there).
-- **AppImage:** needs `libfuse2` (or use `APPIMAGE_EXTRACT_AND_RUN=1`).
+- **AppImage:** needs `libfuse2` (or use `APPIMAGE_EXTRACT_AND_RUN=1`), plus the usual desktop libraries any GTK distro has (`libgtk-3-0`, `libglib2.0-0`, `libnss3`, `libsecret-1-0`, `libgbm1`, `libasound2`). AppImages cannot carry a setuid sandbox helper, so `AppRun` checks for unprivileged user namespaces and falls back to `--no-sandbox` only when they are blocked.
 
 ## Verified on every release
 
