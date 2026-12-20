@@ -18,6 +18,9 @@ NAME=github-desktop-linux
 WORK="$(mktemp -d)"
 APPDIR="$WORK/AppDir"
 mkdir -p "$APPDIR"
+# mktemp -d gives 0700, which appimagetool rejects (AppImages are run by other
+# users). Make the AppDir world-readable/traversable.
+chmod 755 "$WORK" "$APPDIR"
 
 echo "== staging AppDir =="
 cp -a "$SRC"/. "$APPDIR"/

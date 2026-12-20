@@ -103,6 +103,7 @@ bash scripts/make-appimage.sh upstream/dist/desktop-linux-x64 release 4.0.1 x86_
 ## What is (and isn't) changed
 
 - **Changed:** a PNG icon is added under `app/static/logos/{prod,dev}/`, and the icon path expression in the packager code is made platform-aware so Linux uses that PNG. On Windows/macOS the behaviour is byte-for-byte unchanged.
+- **Fixed at package time (arm64 only):** the `process-proxy` helper that npm ships as `process-proxy-linux-arm64` is actually an x86-64 binary upstream. `scripts/fix-process-proxy.mjs` detects the wrong ELF machine type after the build and recompiles the helper from process-proxy's own `native/main.c`, verifying the result is aarch64.
 - **Added:** this repository's workflows, packaging scripts, AppImage builder, icon and README.
 - **Not changed:** application source, UI, telemetry, licensing, or update behaviour.
 

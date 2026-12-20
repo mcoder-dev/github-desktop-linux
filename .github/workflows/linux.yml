@@ -115,6 +115,9 @@ jobs:
           TARGET_ARCH: ${{ matrix.arch }}
         run: npm run build:prod
 
+      - name: Rebuild process-proxy helper for ${{ matrix.arch }}
+        run: node scripts/fix-process-proxy.mjs "upstream/dist/desktop-linux-${{ matrix.arch }}" upstream "${{ matrix.arch }}"
+
       - name: Create .deb and .rpm packages
         env:
           VERSION: ${{ needs.resolve.outputs.version }}

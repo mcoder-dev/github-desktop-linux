@@ -71,10 +71,13 @@ await debianInstaller({
 })
 
 console.log(`\n=== Building .rpm ${rpmArch} (${version}) ===`)
+// Upstream's spec only disables strip when cross-compiling; on native arm64 the
+// build contains companion x64 binaries (Copilot's tgrep) that strip rejects.
 await redhatInstaller({
   ...common,
   arch: rpmArch,
   requires: ['libsecret'],
+  specTemplate: path.join(root, 'scripts', 'rpm-spec.ejs'),
 })
 
 // Write a per-arch SHA256SUMS for the packages in the release directory.
