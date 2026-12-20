@@ -162,12 +162,15 @@ jobs:
           merge-multiple: true
           path: release
 
+      - name: Add updater script to the release
+        run: install -m 755 scripts/github-desktop-linux-update release/github-desktop-linux-update
+
       - name: Generate combined checksums
         run: |
           set -euo pipefail
           rm -f release/SHA256SUMS-*.txt
           cd release
-          sha256sum *.deb *.rpm *.tar.gz *.AppImage > SHA256SUMS.txt
+          sha256sum *.deb *.rpm *.tar.gz *.AppImage github-desktop-linux-update > SHA256SUMS.txt
           ls -lh
 
       - name: Create release
@@ -206,6 +209,14 @@ jobs:
             \`\`\`
 
           Verify downloads with \`SHA256SUMS.txt\`.
+
+          ## Updating
+          There is no built-in updater (upstream's is Windows/macOS only). Each release ships \`github-desktop-linux-update\`, which checks GitHub, verifies the SHA256 and installs via apt/dnf:
+          \`\`\`
+          curl -fsSL https://github.com/mcoder-dev/github-desktop-linux/releases/latest/download/github-desktop-linux-update -o /tmp/gdl-update
+          bash /tmp/gdl-update --check     # exit 10 = update available
+          bash /tmp/gdl-update --install   # or --download to just fetch the package
+          \`\`\`
 
           ## Notes
           - This is a community build, **not affiliated with or endorsed by GitHub, Inc.**

@@ -55,6 +55,19 @@ Prefer manual downloads? Grab the files from the [**Releases page**](../../relea
 - **Tray / notifications:** install `libnotify` (usually already there).
 - **AppImage:** needs `libfuse2` (or use `APPIMAGE_EXTRACT_AND_RUN=1`), plus the usual desktop libraries any GTK distro has (`libgtk-3-0`, `libglib2.0-0`, `libnss3`, `libsecret-1-0`, `libgbm1`, `libasound2`). AppImages cannot carry a setuid sandbox helper, so `AppRun` checks for unprivileged user namespaces and falls back to `--no-sandbox` only when they are blocked.
 
+## Updating
+
+There's no built-in updater (upstream's is Windows/macOS only), so each release ships `github-desktop-linux-update` — it checks GitHub, verifies the SHA256 against `SHA256SUMS.txt`, and installs with `apt`/`dnf`:
+
+```bash
+curl -fsSL https://github.com/mcoder-dev/github-desktop-linux/releases/latest/download/github-desktop-linux-update -o /tmp/gdl-update
+bash /tmp/gdl-update --check     # exit 10 means an update is available
+bash /tmp/gdl-update --install   # download, verify and install
+bash /tmp/gdl-update --download  # download the package only (no install)
+```
+
+Want a reminder? `bash /tmp/gdl-update --notify` sends a desktop notification when an update exists — a weekly cron entry like `0 9 * * 1 bash /tmp/gdl-update --notify` is enough.
+
 ## Verified on every release
 
 Each release is installed and smoke-tested in clean containers, on **both architectures**, plus the AppImage:
@@ -104,7 +117,7 @@ bash scripts/make-appimage.sh upstream/dist/desktop-linux-x64 release 4.0.1 x86_
 
 - **Changed:** a PNG icon is added under `app/static/logos/{prod,dev}/`, and the icon path expression in the packager code is made platform-aware so Linux uses that PNG. On Windows/macOS the behaviour is byte-for-byte unchanged.
 - **Fixed at package time (arm64 only):** the `process-proxy` helper that npm ships as `process-proxy-linux-arm64` is actually an x86-64 binary upstream. `scripts/fix-process-proxy.mjs` detects the wrong ELF machine type after the build and recompiles the helper from process-proxy's own `native/main.c`, verifying the result is aarch64.
-- **Added:** this repository's workflows, packaging scripts, AppImage builder, icon and README.
+- **Added:** this repository's workflows, packaging scripts, AppImage builder, updater helper (`github-desktop-linux-update`), icon and README.
 - **Not changed:** application source, UI, telemetry, licensing, or update behaviour.
 
 ## Known limitations
@@ -113,7 +126,7 @@ bash scripts/make-appimage.sh upstream/dist/desktop-linux-x64 release 4.0.1 x86_
 |---|---|
 | **musl libc** (Alpine) | Electron itself does not ship musl builds; use the `gcompat` shim or a glibc distro. |
 | **32-bit x86 / armhf** | Upstream Electron 44 does not ship these targets. |
-| **Auto-update** | GitHub Desktop's updater is Windows/macOS only. Each upstream release gets a fresh download here; `apt`/`dnf` users can pin the release page. |
+| **Auto-update** | No built-in in-app updater (upstream's is Windows/macOS only). Use `github-desktop-linux-update --check` / `--install` from [Updating](#updating), or re-run the install one-liner. |
 | **Headless servers** | It is a GUI app; a desktop session is required. |
 
 ## ⭐ If you enjoy this

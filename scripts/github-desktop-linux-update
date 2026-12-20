@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# github-desktop-linux-update - check for and install the latest unofficial
+# Linux build of GitHub Desktop from:
+#   https://github.com/mcoder-dev/github-desktop-linux
+#
+# Usage:
+#   github-desktop-linux-update             check (exit 10 if an update exists)
+#   github-desktop-linux-update --check     same as above
+#   github-desktop-linux-update --install   download + install for this distro
+#   github-desktop-linux-update --download  download + verify, do not install
+#   github-desktop-linux-update --notify    desktop notification if an update exists
+#
+# Exit codes: 0 up to date / done, 10 update available, 1 error.
+set -euo pipefail
+
+REPO="mcoder-dev/github-desktop-linux"
+API="https://api.github.com/repos/${REPO}/releases/latest"
+
+MODE="check"
+for arg in "$@"; do
+  case "$arg" in
+    --check) MODE="check" ;;
+    --install) MODE="install" ;;
+    --download) MODE="download" ;;
+    --notify) MODE="notify" ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown argument: $arg (try --help)" >&2; exit 1 ;;
+  esac
+done
+
+need() { command -v "$1" >/dev/null 2>&1; }
+
+need curl || { echo "error: curl is required" >&2; exit 1; }
+
+JSON="$(mktemp)"
+TMPDIR="$(mktemp -d)"
+trap 'rm -f "$JSON"; rm -rf "$TMPDIR"' EXIT
+
+echo "Checking ${REPO} for the latest release…"
+curl -fsSL "$API" -o "$JSON" || { echo "error: could not reach the GitHub API" >&2; exit 1; }
+
+LATEST_TAG="$(awk -F'"' '/"tag_name"/ { print $4; exit }' "$JSON")"
+if [ -z "${LATEST_TAG:-}" ]; then
+  echo "error: could not read the latest release tag from GitHub" >&2
+  exit 1
+fi
+# v4.0.1-linux.5 -> 4.0.1
+LATEST_VERSION="$(printf '%s' "$LATEST_TAG" | sed -E 's/^v([0-9.]+)-linux\..*/\1/')"
+
+# All asset download URLs, once, as newline-separated text (no early-closing pipes).
+ASSETS="$(grep -oE 'https://[^"]+/releases/download/[^"]+' "$JSON" || true)"
+
+pick_asset() {
+  local pattern="$1" line
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    if [[ "$line" =~ $pattern ]]; then printf '%s' "$line"; return 0; fi
+  done <<< "$ASSETS"
+  return 1
+}
+
+detect_current() {
+  if [ -n "${GD_LINUX_CURRENT_VERSION:-}" ]; then
+    printf '%s' "$GD_LINUX_CURRENT_VERSION"; return
+  fi
+  if need dpkg-query; then
+    local status version
+    status="$(dpkg-query -W -f='${Status}' github-desktop-linux 2>/dev/null || true)"
+    case "$status" in
+      *"install ok installed"*)
+        version="$(dpkg-query -W -f='${Version}' github-desktop-linux 2>/dev/null || true)"
+        printf '%s' "${version%%-*}"; return ;;
+    esac
+  fi
+  if need rpm; then
+    local version
+    version="$(rpm -q --qf '%{VERSION}' github-desktop-linux 2>/dev/null || true)"
+    case "$version" in
+      ''|*"not installed"*) : ;;
+      *) printf '%s' "$version"; return ;;
+    esac
+  fi
+}
+
+CURRENT_VERSION="$(detect_current || true)"
+
+echo "installed: ${CURRENT_VERSION:-unknown}"
+echo "latest:    ${LATEST_VERSION} (${LATEST_TAG})"
+
+if [ -n "${CURRENT_VERSION:-}" ] && [ "$CURRENT_VERSION" = "$LATEST_VERSION" ]; then
+  echo "You are up to date."
+  exit 0
+fi
+
+echo "An update is available."
+
+case "$MODE" in
+  notify)
+    if need notify-send; then
+      notify-send -a "GitHub Desktop" "GitHub Desktop ${LATEST_VERSION} is available" \
+        "Run 'github-desktop-linux-update --install' to update." || true
+      echo "notification sent"
+    else
+      echo "notify-send not found; skipping notification"
+    fi
+    exit 10
+    ;;
+  check)
+    echo "Run 'github-desktop-linux-update --install' to install it, or download from:"
+    echo "  https://github.com/${REPO}/releases/latest"
+    exit 10
+    ;;
+esac
+
+# ---- install mode ----
+ARCH_DEB="$(dpkg --print-architecture 2>/dev/null || true)"
+case "$(uname -m)" in
+  x86_64) RPM_ARCH="x86_64"; APP_ARCH="x86_64" ;;
+  aarch64|arm64) RPM_ARCH="aarch64"; APP_ARCH="aarch64" ;;
+  *) echo "error: unsupported CPU architecture $(uname -m)" >&2; exit 1 ;;
+esac
+
+download_and_verify() {
+  local url="$1" dest="$2" name expected actual sums_url
+  # Match SHA256SUMS by the *asset* name, not the local temp filename.
+  name="$(printf '%s' "$url" | sed -E 's|.*/||')"
+  echo "downloading ${name}…"
+  curl -fL --progress-bar "$url" -o "$dest"
+  sums_url="$(pick_asset 'SHA256SUMS\.txt$' || true)"
+  if [ -n "${sums_url:-}" ]; then
+    curl -fsSL "$sums_url" -o "$TMPDIR/SHA256SUMS.txt" || true
+    expected="$(awk -v f="$name" '$2 == f { print $1; exit }' "$TMPDIR/SHA256SUMS.txt" 2>/dev/null || true)"
+    if [ -n "${expected:-}" ]; then
+      actual="$(sha256sum "$dest" | awk '{print $1}')"
+      [ "$expected" = "$actual" ] || { echo "error: checksum mismatch for ${name}" >&2; exit 1; }
+      echo "checksum ok"
+    fi
+  fi
+}
+
+if need dpkg && [ -n "${ARCH_DEB:-}" ]; then
+  url="$(pick_asset "_${ARCH_DEB}\.deb$")" || { echo "error: no ${ARCH_DEB} .deb asset in ${LATEST_TAG}" >&2; exit 1; }
+  dest="$TMPDIR/github-desktop-linux.deb"
+  download_and_verify "$url" "$dest"
+  if [ "$MODE" = "download" ]; then
+    out="$(pwd)/github-desktop-linux_${LATEST_VERSION}_${ARCH_DEB}.deb"
+    mv "$dest" "$out"
+    echo "saved: $out"
+    exit 0
+  fi
+  echo "installing with apt…"
+  sudo apt-get install -y "$dest"
+elif need dnf || need rpm; then
+  url="$(pick_asset "\.${RPM_ARCH}\.rpm$")" || { echo "error: no ${RPM_ARCH} .rpm asset in ${LATEST_TAG}" >&2; exit 1; }
+  dest="$TMPDIR/github-desktop-linux.rpm"
+  download_and_verify "$url" "$dest"
+  if [ "$MODE" = "download" ]; then
+    out="$(pwd)/github-desktop-linux-${LATEST_VERSION}-1.${RPM_ARCH}.rpm"
+    mv "$dest" "$out"
+    echo "saved: $out"
+    exit 0
+  fi
+  if need dnf; then
+    sudo dnf install -y "$dest"
+  else
+    sudo rpm -U "$dest"
+  fi
+else
+  echo "No .deb/.rpm package manager detected."
+  echo "Use the AppImage or tarball instead:"
+  pick_asset "-${APP_ARCH}\.AppImage$" || true
+  exit 1
+fi
+
+echo "Updated to ${LATEST_VERSION} (${LATEST_TAG})."
