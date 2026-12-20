@@ -46,9 +46,12 @@ if [ -z "${APP_BIN:-}" ]; then
   echo "FAIL: no 'desktop' executable found after install"
   exit 1
 fi
+# Resolve symlinks (e.g. /usr/bin/github-desktop-linux -> ../lib/github-desktop-linux/desktop):
+# Electron's binary loads libffmpeg.so via $ORIGIN, so ldd/launch must use the real path.
+APP_BIN="$(readlink -f "$APP_BIN")"
 echo "== app binary =="
 echo "APP_BIN=$APP_BIN"
-readlink -f "$APP_BIN" || true
+ls -la "$(dirname "$APP_BIN")/libffmpeg.so" 2>/dev/null || echo "(no libffmpeg.so next to binary)"
 
 echo "== shared library check =="
 MISSING="$(ldd "$APP_BIN" | grep 'not found' || true)"
