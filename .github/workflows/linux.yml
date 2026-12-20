@@ -1,0 +1,156 @@
+name: Build Linux packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: "desktop/desktop tag (e.g. release-4.0.1). Leave empty for latest stable."
+        required: false
+        default: ""
+      revision:
+        description: "Linux package revision (bump to republish the same upstream version)"
+        required: false
+        default: "1"
+  schedule:
+    - cron: "17 6 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: linux-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve upstream version and release tag
+        id: up
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+          REVISION: ${{ inputs.revision || '1' }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-}"
+          if [ -z "$TAG" ]; then
+            TAG=$(gh api "repos/desktop/desktop/releases?per_page=20" --jq '[.[] | select(.prerelease == false and .draft == false)][0].tag_name')
+          fi
+          [ -n "$TAG" ] && [ "$TAG" != "null" ] || { echo "Could not resolve upstream tag"; exit 1; }
+          VERSION=$(gh api "repos/desktop/desktop/contents/app/package.json?ref=${TAG}" --jq .content | base64 -d | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const p=JSON.parse(s); if(!p.version) process.exit(1); console.log(p.version)})")
+          RELEASE_TAG="v${VERSION}-linux.${REVISION}"
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "release_tag=$RELEASE_TAG"
+          } >> "$GITHUB_OUTPUT"
+          echo "Upstream ${TAG} (v${VERSION}) -> ${RELEASE_TAG}"
+
+      - name: Skip if release already published
+        id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.up.outputs.release_tag }}
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release $RELEASE_TAG already exists. Dispatch with a higher revision to rebuild."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install system build dependencies
+        if: steps.exists.outputs.exists == 'false'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rpm fakeroot build-essential python3
+
+      - name: Fetch upstream source
+        if: steps.exists.outputs.exists == 'false'
+        env:
+          UPSTREAM_TAG: ${{ steps.up.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$UPSTREAM_TAG" https://github.com/desktop/desktop.git upstream
+          node scripts/prepare-upstream.mjs upstream
+
+      - name: Setup Node.js
+        if: steps.exists.outputs.exists == 'false'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install upstream dependencies
+        if: steps.exists.outputs.exists == 'false'
+        working-directory: upstream
+        run: npm ci --no-audit --no-fund
+
+      - name: Install packaging tools
+        if: steps.exists.outputs.exists == 'false'
+        run: npm install --no-audit --no-fund
+
+      - name: Build GitHub Desktop (production)
+        if: steps.exists.outputs.exists == 'false'
+        working-directory: upstream
+        run: npm run build:prod
+
+      - name: Create .deb and .rpm packages
+        if: steps.exists.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.up.outputs.version }}
+          RELEASE_TAG: ${{ steps.up.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          node scripts/make-packages.mjs upstream/dist/desktop-linux-x64 release "$VERSION" "$RELEASE_TAG"
+          tar -C upstream/dist -czf "release/github-desktop-linux-${VERSION}-x64.tar.gz" desktop-linux-x64
+          (cd release && sha256sum *.deb *.rpm *.tar.gz > SHA256SUMS.txt)
+          ls -lh release
+
+      - name: Upload workflow artifacts
+        if: steps.exists.outputs.exists == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: github-desktop-linux-${{ steps.up.outputs.version }}
+          path: release/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: steps.exists.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.up.outputs.release_tag }}
+          VERSION: ${{ steps.up.outputs.version }}
+          UPSTREAM_TAG: ${{ steps.up.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$RELEASE_TAG" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "GitHub Desktop ${VERSION} for Linux (unofficial build)" \
+            --notes "Unofficial Linux packages built from upstream [desktop/desktop](${UPSTREAM_TAG}) (MIT).
+
+          ## Install
+          - **Debian / Ubuntu / Mint / Pop!_OS**
+            \`\`\`
+            sudo apt install ./github-desktop-linux_${VERSION}_amd64.deb
+            \`\`\`
+          - **Fedora / RHEL / openSUSE**
+            \`\`\`
+            sudo dnf install ./github-desktop-linux-${VERSION}-x86_64.rpm
+            \`\`\`
+          - **Any distro (extract and run)**
+            \`\`\`
+            tar -xzf github-desktop-linux-${VERSION}-x64.tar.gz
+            ./desktop-linux-x64/desktop
+            \`\`\`
+
+          Verify downloads with \`SHA256SUMS.txt\`.
+
+          ## Notes
+          - This is a community build, **not affiliated with or endorsed by GitHub, Inc.**
+          - Source is the upstream MIT-licensed GitHub Desktop at tag \`${UPSTREAM_TAG}\`; the only changes are the Linux icon mapping and packaging scripts in this repository.
+          - For questions about the missing official Linux version, see [desktop/desktop#1525](https://github.com/desktop/desktop/issues/1525)."
