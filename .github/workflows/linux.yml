@@ -160,7 +160,7 @@ jobs:
           ⭐ **Star the repo** — https://github.com/mcoder-dev/github-desktop-linux — and share this release with a colleague still stuck on v3.4."
 
   verify:
-    name: Verify (${{ matrix.name }})
+    name: Verify packages
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 40
