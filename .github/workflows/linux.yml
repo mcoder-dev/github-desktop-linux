@@ -140,7 +140,7 @@ jobs:
             \`\`\`
           - **Fedora / RHEL / openSUSE**
             \`\`\`
-            sudo dnf install ./github-desktop-linux-${VERSION}-x86_64.rpm
+            sudo dnf install ./github-desktop-linux-${VERSION}-1-x86_64.rpm
             \`\`\`
           - **Any distro (extract and run)**
             \`\`\`
