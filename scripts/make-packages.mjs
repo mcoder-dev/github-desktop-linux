@@ -44,6 +44,12 @@ const common = {
   bin: 'desktop',
   icon,
   categories: ['Development', 'RevisionControl'],
+  // Registers the OAuth callback schemes so "Sign in with your browser" works on Linux.
+  mimeType: [
+    'x-scheme-handler/x-github-client',
+    'x-scheme-handler/x-github-desktop-auth',
+    'x-scheme-handler/github-mac',
+  ],
   homepage: REPO_URL,
   maintainer: MAINTAINER,
   license: 'MIT',
