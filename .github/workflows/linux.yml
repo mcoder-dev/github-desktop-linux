@@ -153,4 +153,78 @@ jobs:
           ## Notes
           - This is a community build, **not affiliated with or endorsed by GitHub, Inc.**
           - Source is the upstream MIT-licensed GitHub Desktop at tag \`${UPSTREAM_TAG}\`; the only changes are the Linux icon mapping and packaging scripts in this repository.
-          - For questions about the missing official Linux version, see [desktop/desktop#1525](https://github.com/desktop/desktop/issues/1525)."
+          - Every release is smoke-tested in clean Ubuntu 24.04, Ubuntu 22.04, Debian 12 and Fedora 43 containers (install → dependency check → launch under Xvfb).
+          - For questions about the missing official Linux version, see [desktop/desktop#1525](https://github.com/desktop/desktop/issues/1525).
+
+          ## Enjoying it?
+          ⭐ **Star the repo** — https://github.com/mcoder-dev/github-desktop-linux — and share this release with a colleague still stuck on v3.4."
+
+  verify:
+    name: Verify (${{ matrix.name }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu 24.04 (.deb)
+            image: ubuntu:24.04
+            pkg: deb
+          - name: Ubuntu 22.04 (.deb)
+            image: ubuntu:22.04
+            pkg: deb
+          - name: Debian 12 (.deb)
+            image: debian:bookworm
+            pkg: deb
+          - name: Fedora 43 (.rpm)
+            image: fedora:43
+            pkg: rpm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+          REVISION: ${{ inputs.revision || '1' }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-}"
+          if [ -z "$TAG" ]; then
+            TAG=$(gh api "repos/desktop/desktop/releases?per_page=20" --jq '[.[] | select(.prerelease == false and .draft == false)][0].tag_name')
+          fi
+          VERSION=$(gh api "repos/desktop/desktop/contents/app/package.json?ref=${TAG}" --jq .content | base64 -d | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const p=JSON.parse(s); console.log(p.version)})")
+          echo "release_tag=v${VERSION}-linux.${REVISION}" >> "$GITHUB_OUTPUT"
+
+      - name: Download published assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.rel.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p pkg
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir pkg --clobber
+          ls -lh pkg
+
+      - name: Install and smoke-test in ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD/pkg:/pkg:ro" \
+            -v "$PWD/scripts/verify-install.sh:/verify.sh:ro" \
+            "${{ matrix.image }}" \
+            bash /verify.sh "${{ matrix.pkg }}"
+
+      - name: Record result in job summary
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+          LABEL: ${{ matrix.name }}
+        run: |
+          if [ "$RESULT" = "success" ]; then
+            echo "- ✅ **${LABEL}** — installed, dependencies complete, launched under Xvfb" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- ❌ **${LABEL}** — verification failed, see the job log" >> "$GITHUB_STEP_SUMMARY"
+          fi
