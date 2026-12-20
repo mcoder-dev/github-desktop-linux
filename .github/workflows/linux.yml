@@ -22,12 +22,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  resolve:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    outputs:
+      tag: ${{ steps.up.outputs.tag }}
+      version: ${{ steps.up.outputs.version }}
+      release_tag: ${{ steps.up.outputs.release_tag }}
+      exists: ${{ steps.exists.outputs.exists }}
     steps:
-      - uses: actions/checkout@v4
-
       - name: Resolve upstream version and release tag
         id: up
         env:
@@ -50,7 +52,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Upstream ${TAG} (v${VERSION}) -> ${RELEASE_TAG}"
 
-      - name: Skip if release already published
+      - name: Check if release already published
         id: exists
         env:
           GH_TOKEN: ${{ github.token }}
@@ -63,89 +65,141 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+  build:
+    name: Build packages
+    needs: resolve
+    if: needs.resolve.outputs.exists == 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+            appimage_arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            appimage_arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
       - name: Install system build dependencies
-        if: steps.exists.outputs.exists == 'false'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq rpm fakeroot build-essential python3
 
       - name: Fetch upstream source
-        if: steps.exists.outputs.exists == 'false'
         env:
-          UPSTREAM_TAG: ${{ steps.up.outputs.tag }}
+          UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
           git clone --depth 1 --branch "$UPSTREAM_TAG" https://github.com/desktop/desktop.git upstream
           node scripts/prepare-upstream.mjs upstream
 
       - name: Setup Node.js
-        if: steps.exists.outputs.exists == 'false'
         uses: actions/setup-node@v4
         with:
           node-version: 24
 
       - name: Install upstream dependencies
-        if: steps.exists.outputs.exists == 'false'
         working-directory: upstream
         run: npm ci --no-audit --no-fund
 
       - name: Install packaging tools
-        if: steps.exists.outputs.exists == 'false'
         run: npm install --no-audit --no-fund
 
-      - name: Build GitHub Desktop (production)
-        if: steps.exists.outputs.exists == 'false'
+      - name: Build GitHub Desktop (production, ${{ matrix.arch }})
         working-directory: upstream
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
         run: npm run build:prod
 
       - name: Create .deb and .rpm packages
-        if: steps.exists.outputs.exists == 'false'
         env:
-          VERSION: ${{ steps.up.outputs.version }}
-          RELEASE_TAG: ${{ steps.up.outputs.release_tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
         run: |
           set -euo pipefail
-          node scripts/make-packages.mjs upstream/dist/desktop-linux-x64 release "$VERSION" "$RELEASE_TAG"
-          tar -C upstream/dist -czf "release/github-desktop-linux-${VERSION}-x64.tar.gz" desktop-linux-x64
-          (cd release && sha256sum *.deb *.rpm *.tar.gz > SHA256SUMS.txt)
+          node scripts/make-packages.mjs "upstream/dist/desktop-linux-${{ matrix.arch }}" release "$VERSION" "$RELEASE_TAG" "${{ matrix.arch }}"
+
+      - name: Create AppImage
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          bash scripts/make-appimage.sh "upstream/dist/desktop-linux-${{ matrix.arch }}" release "$VERSION" "${{ matrix.appimage_arch }}"
+
+      - name: Create portable tarball
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          tar -C upstream/dist -czf "release/github-desktop-linux-${VERSION}-${{ matrix.arch }}.tar.gz" "desktop-linux-${{ matrix.arch }}"
           ls -lh release
 
       - name: Upload workflow artifacts
-        if: steps.exists.outputs.exists == 'false'
         uses: actions/upload-artifact@v4
         with:
-          name: github-desktop-linux-${{ steps.up.outputs.version }}
+          name: github-desktop-linux-${{ matrix.arch }}
           path: release/*
           if-no-files-found: error
 
-      - name: Publish GitHub Release
-        if: steps.exists.outputs.exists == 'false'
+  publish:
+    name: Publish GitHub Release
+    needs: [resolve, build]
+    if: needs.resolve.outputs.exists == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Download all package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: github-desktop-linux-*
+          merge-multiple: true
+          path: release
+
+      - name: Generate combined checksums
+        run: |
+          set -euo pipefail
+          rm -f release/SHA256SUMS-*.txt
+          cd release
+          sha256sum *.deb *.rpm *.tar.gz *.AppImage > SHA256SUMS.txt
+          ls -lh
+
+      - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.up.outputs.release_tag }}
-          VERSION: ${{ steps.up.outputs.version }}
-          UPSTREAM_TAG: ${{ steps.up.outputs.tag }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
           gh release create "$RELEASE_TAG" release/* \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "GitHub Desktop ${VERSION} for Linux (unofficial build)" \
-            --notes "Unofficial Linux packages built from upstream [desktop/desktop](${UPSTREAM_TAG}) (MIT).
+            --notes "Unofficial Linux packages built from upstream [desktop/desktop](${UPSTREAM_TAG}) (MIT). **x64 and arm64**, including AppImage for any distro.
 
           ## Install
-          - **Debian / Ubuntu / Mint / Pop!_OS**
+          - **Debian / Ubuntu / Mint / Pop!_OS** — choose \`amd64\` or \`arm64\`
             \`\`\`
-            sudo apt install ./github-desktop-linux_${VERSION}_amd64.deb
+            sudo apt install ./github-desktop-linux_${VERSION}_<amd64|arm64>.deb
             \`\`\`
-          - **Fedora / RHEL / openSUSE**
+          - **Fedora / RHEL / openSUSE** — \`x86_64\` or \`aarch64\`
             \`\`\`
-            sudo dnf install ./github-desktop-linux-${VERSION}-1-x86_64.rpm
+            sudo dnf install ./github-desktop-linux-${VERSION}-1.<x86_64|aarch64>.rpm
             \`\`\`
+          - **Any distro, no root (AppImage)** — \`x86_64\` or \`aarch64\`
+            \`\`\`
+            chmod +x github-desktop-linux-${VERSION}-<x86_64|aarch64>.AppImage
+            ./github-desktop-linux-${VERSION}-<x86_64|aarch64>.AppImage
+            \`\`\`
+            (no libfuse2? run with \`APPIMAGE_EXTRACT_AND_RUN=1\`)
           - **Any distro (extract and run)**
             \`\`\`
-            tar -xzf github-desktop-linux-${VERSION}-x64.tar.gz
-            ./desktop-linux-x64/desktop
+            tar -xzf github-desktop-linux-${VERSION}-<x64|arm64>.tar.gz
+            ./desktop-linux-<x64|arm64>/desktop
             \`\`\`
 
           Verify downloads with \`SHA256SUMS.txt\`.
@@ -153,7 +207,7 @@ jobs:
           ## Notes
           - This is a community build, **not affiliated with or endorsed by GitHub, Inc.**
           - Source is the upstream MIT-licensed GitHub Desktop at tag \`${UPSTREAM_TAG}\`; the only changes are the Linux icon mapping and packaging scripts in this repository.
-          - Every release is smoke-tested in clean Ubuntu 24.04, Ubuntu 22.04, Debian 12 and Fedora 43 containers (install → dependency check → launch under Xvfb).
+          - Every release is smoke-tested in clean containers — Ubuntu 24.04, Ubuntu 22.04, Debian 12 and Fedora 43, on **both x64 and arm64**, plus the AppImage — checking install, dependencies and an actual launch under Xvfb.
           - For questions about the missing official Linux version, see [desktop/desktop#1525](https://github.com/desktop/desktop/issues/1525).
 
           ## Enjoying it?
@@ -161,54 +215,79 @@ jobs:
 
   verify:
     name: Verify packages
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    needs: [resolve, publish]
+    if: always() && needs.resolve.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: Ubuntu 24.04 (.deb)
+          - runner: ubuntu-24.04
+            label: Ubuntu 24.04 x64 (.deb)
             image: ubuntu:24.04
             pkg: deb
-          - name: Ubuntu 22.04 (.deb)
+            suffix: "_amd64.deb"
+          - runner: ubuntu-24.04
+            label: Ubuntu 22.04 x64 (.deb)
             image: ubuntu:22.04
             pkg: deb
-          - name: Debian 12 (.deb)
+            suffix: "_amd64.deb"
+          - runner: ubuntu-24.04
+            label: Debian 12 x64 (.deb)
             image: debian:bookworm
             pkg: deb
-          - name: Fedora 43 (.rpm)
+            suffix: "_amd64.deb"
+          - runner: ubuntu-24.04
+            label: Fedora 43 x64 (.rpm)
             image: fedora:43
             pkg: rpm
+            suffix: ".x86_64.rpm"
+          - runner: ubuntu-24.04
+            label: Ubuntu 24.04 x64 (AppImage)
+            image: ubuntu:24.04
+            pkg: appimage
+            suffix: "-x86_64.AppImage"
+          - runner: ubuntu-24.04-arm
+            label: Ubuntu 24.04 arm64 (.deb)
+            image: ubuntu:24.04
+            pkg: deb
+            suffix: "_arm64.deb"
+          - runner: ubuntu-24.04-arm
+            label: Ubuntu 22.04 arm64 (.deb)
+            image: ubuntu:22.04
+            pkg: deb
+            suffix: "_arm64.deb"
+          - runner: ubuntu-24.04-arm
+            label: Debian 12 arm64 (.deb)
+            image: debian:bookworm
+            pkg: deb
+            suffix: "_arm64.deb"
+          - runner: ubuntu-24.04-arm
+            label: Fedora 43 arm64 (.rpm)
+            image: fedora:43
+            pkg: rpm
+            suffix: ".aarch64.rpm"
+          - runner: ubuntu-24.04-arm
+            label: Ubuntu 24.04 arm64 (AppImage)
+            image: ubuntu:24.04
+            pkg: appimage
+            suffix: "-aarch64.AppImage"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
-      - name: Resolve release tag
-        id: rel
+      - name: Download matching release asset
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_TAG: ${{ inputs.upstream_tag }}
-          REVISION: ${{ inputs.revision || '1' }}
-        run: |
-          set -euo pipefail
-          TAG="${INPUT_TAG:-}"
-          if [ -z "$TAG" ]; then
-            TAG=$(gh api "repos/desktop/desktop/releases?per_page=20" --jq '[.[] | select(.prerelease == false and .draft == false)][0].tag_name')
-          fi
-          VERSION=$(gh api "repos/desktop/desktop/contents/app/package.json?ref=${TAG}" --jq .content | base64 -d | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const p=JSON.parse(s); console.log(p.version)})")
-          echo "release_tag=v${VERSION}-linux.${REVISION}" >> "$GITHUB_OUTPUT"
-
-      - name: Download published assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.rel.outputs.release_tag }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
+          SUFFIX: ${{ matrix.suffix }}
         run: |
           set -euo pipefail
           mkdir -p pkg
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir pkg --clobber
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir pkg --pattern "*${SUFFIX}" --clobber
           ls -lh pkg
 
-      - name: Install and smoke-test in ${{ matrix.name }}
+      - name: Install and smoke-test in ${{ matrix.label }}
         run: |
           set -euo pipefail
           docker run --rm \
@@ -221,7 +300,7 @@ jobs:
         if: always()
         env:
           RESULT: ${{ job.status }}
-          LABEL: ${{ matrix.name }}
+          LABEL: ${{ matrix.label }}
         run: |
           if [ "$RESULT" = "success" ]; then
             echo "- ✅ **${LABEL}** — installed, dependencies complete, launched under Xvfb" >> "$GITHUB_STEP_SUMMARY"

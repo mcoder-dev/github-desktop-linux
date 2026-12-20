@@ -1,24 +1,29 @@
 #!/usr/bin/env node
 /**
  * Turns the packaged Linux app directory produced by `npm run build:prod`
- * into installable .deb and .rpm packages.
+ * into installable .deb and .rpm packages for x64 or arm64.
  *
  * Usage:
- *   node scripts/make-packages.mjs <src-dir> <out-dir> <version> <release-tag>
+ *   node scripts/make-packages.mjs <src-dir> <out-dir> <version> <release-tag> [x64|arm64]
  *
- * Example:
- *   node scripts/make-packages.mjs upstream/dist/desktop-linux-x64 release 4.0.1 v4.0.1-linux.1
+ * Examples:
+ *   node scripts/make-packages.mjs upstream/dist/desktop-linux-x64   release 4.0.1 v4.0.1-linux.1 x64
+ *   node scripts/make-packages.mjs upstream/dist/desktop-linux-arm64 release 4.0.1 v4.0.1-linux.1 arm64
  */
 import { mkdir, readdir, stat, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import path from 'node:path'
 
-const [srcArg, outArg, versionArg, tagArg] = process.argv.slice(2)
+const [srcArg, outArg, versionArg, tagArg, archArg] = process.argv.slice(2)
 if (!srcArg || !outArg) {
-  console.error('usage: node scripts/make-packages.mjs <src-dir> <out-dir> <version> <release-tag>')
+  console.error('usage: node scripts/make-packages.mjs <src-dir> <out-dir> <version> <release-tag> [x64|arm64]')
   process.exit(1)
 }
+
+const arch = archArg === 'arm64' ? 'arm64' : 'x64'
+const debArch = arch === 'arm64' ? 'arm64' : 'amd64'
+const rpmArch = arch === 'arm64' ? 'aarch64' : 'x86_64'
 
 const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))
 const root = path.resolve(here, '..')
@@ -57,24 +62,24 @@ const common = {
     'Unofficial Linux build of GitHub Desktop — simple collaboration from your desktop (MIT-licensed upstream source).',
 }
 
-console.log(`\n=== Building .deb (${version}) ===`)
+console.log(`\n=== Building .deb ${debArch} (${version}) ===`)
 await debianInstaller({
   ...common,
-  arch: 'amd64',
+  arch: debArch,
   section: 'vcs',
   depends: ['libsecret-1-0', 'libnotify4'],
 })
 
-console.log(`\n=== Building .rpm (${version}) ===`)
+console.log(`\n=== Building .rpm ${rpmArch} (${version}) ===`)
 await redhatInstaller({
   ...common,
-  arch: 'x86_64',
+  arch: rpmArch,
   requires: ['libsecret'],
 })
 
-// Write SHA256SUMS for all packages in the release directory.
+// Write a per-arch SHA256SUMS for the packages in the release directory.
 const files = (await readdir(outDir))
-  .filter(f => /\.(deb|rpm|tar\.gz|zip)$/.test(f))
+  .filter(f => /\.(deb|rpm|tar\.gz|AppImage)$/.test(f))
   .sort()
 
 const lines = []
@@ -91,7 +96,7 @@ for (const f of files) {
   })
   lines.push(`${hash}  ${f}`)
 }
-await writeFile(path.join(outDir, 'SHA256SUMS.txt'), lines.join('\n') + '\n')
+await writeFile(path.join(outDir, `SHA256SUMS-${arch}.txt`), lines.join('\n') + '\n')
 console.log('\n=== Packages ===')
 console.log(lines.join('\n'))
 
