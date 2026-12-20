@@ -1,3 +1,6 @@
+<img width="1344" height="756" alt="Linux_penguin_and_GitHub_icon_deaf4437" src="https://github.com/user-attachments/assets/d231e3b8-2cad-455d-8e67-ee3c35e0d2e7" />
+
+
 # github-desktop-linux
 
 [![Build & verify](https://img.shields.io/github/actions/workflow/status/mcoder-dev/github-desktop-linux/linux.yml?label=build%20%26%20verify)](../../actions/workflows/linux.yml)
